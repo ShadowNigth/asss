@@ -60,6 +60,12 @@ private:
     void drawOrientedBox(const Vec3& center, const Vec3& halfSize,
                          const Vec3& axisX, const Vec3& axisY, const Vec3& axisZ,
                          ColorRGBA baseColor, bool isViewmodel = false);
+    void drawStudioModel(const MdlFile& mdl, int seqIndex, float frame,
+                         const Vec3& origin, const Vec3& axisFwd, const Vec3& axisLeft, const Vec3& axisUp,
+                         bool isViewmodel, int bodyMask = 1,
+                         const MdlFile* parentMdl = nullptr,
+                         const std::vector<Mat3x4>* parentBones = nullptr,
+                         std::vector<Mat3x4>* outBones = nullptr);
     void drawLine3D(const Vec3& a, const Vec3& b, ColorRGBA col);
     void drawBillboard(const Vec3& worldPos, float worldRadius, ColorRGBA col, float alpha);
 

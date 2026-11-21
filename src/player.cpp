@@ -78,6 +78,8 @@ void Player::resetForRound(const SpawnPoint& sp, bool fullReset) {
     shotsFired = 0;
     muzzleFlashTimer = 0.0f;
     viewKickBack = 0.0f;
+    vmAnim = ViewAnim::Draw;
+    vmAnimTime = 0.0f;
     flashBlind = 0.0f;
     damageFlash = 0.0f;
     planting = false;
@@ -184,6 +186,8 @@ void Player::selectSlot(WeaponSlot slot) {
         planting = false;
         plantProgress = 0.0f;
         nextAttackTime = std::max(nextAttackTime, 0.25f);
+        vmAnim = ViewAnim::Draw;
+        vmAnimTime = 0.0f;
     }
 }
 
@@ -223,6 +227,7 @@ bool Player::moveStep(const WorldMap& map, const InputState& in, float dt,
     damageFlash = std::max(0.0f, damageFlash - dt * 2.2f);
     muzzleFlashTimer = std::max(0.0f, muzzleFlashTimer - dt);
     viewKickBack = std::max(0.0f, viewKickBack - dt * 10.0f);
+    vmAnimTime += dt;
     recoilKickPitch *= std::max(0.0f, 1.0f - dt * 11.0f);
     recoilKickYaw *= std::max(0.0f, 1.0f - dt * 11.0f);
     accuracyPenalty = std::max(0.0f, accuracyPenalty - dt * 2.8f);

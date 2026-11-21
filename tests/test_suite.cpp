@@ -206,10 +206,53 @@ static int testRendererAndJpeg() {
     return 0;
 }
 
+static int testStudioMdlBoneMerge() {
+    // Build synthetic parent agent skeleton + child weapon skeleton to test EF_BONEMERGE inheritance
+    MdlFile agent;
+    MdlBone root;
+    root.name = "Bip01";
+    root.parent = -1;
+    root.value[0] = 0.0f; root.value[1] = 0.0f; root.value[2] = 30.0f;
+    MdlBone hand;
+    hand.name = "Bip01 R Hand";
+    hand.parent = 0;
+    hand.value[0] = 10.0f; hand.value[1] = -6.0f; hand.value[2] = 5.0f;
+    agent.bones = {root, hand};
+
+    std::vector<Mat3x4> agentBones;
+    agent.computeBoneMatrices(-1, 0.0f, agentBones);
+    CHECK(agentBones.size() == 2, "Agent skeleton evaluated 2 bones");
+    Vec3 handWorld = agentBones[1].transformPoint({0, 0, 0});
+    CHECK(std::fabs(handWorld.x - 10.0f) < 0.01f && std::fabs(handWorld.z - 35.0f) < 0.01f,
+          "Agent R Hand bone accumulated parent offset");
+
+    // Child p_*.mdl weapon with matched Bip01 R Hand + unmatched child barrel bone
+    MdlFile weap;
+    MdlBone wHand;
+    wHand.name = "Bip01 R Hand";
+    wHand.parent = -1;
+    wHand.value[2] = 999.0f; // bogus bind offset that must be replaced by EF_BONEMERGE
+    MdlBone barrel;
+    barrel.name = "flash";
+    barrel.parent = 0;
+    barrel.value[0] = 12.0f; barrel.value[1] = 0.0f; barrel.value[2] = 2.0f;
+    weap.bones = {wHand, barrel};
+
+    std::vector<Mat3x4> weapBones;
+    weap.computeBoneMatrices(-1, 0.0f, weapBones, &agent, &agentBones);
+    Vec3 barrelWorld = weapBones[1].transformPoint({0, 0, 0});
+    CHECK(std::fabs(barrelWorld.x - 22.0f) < 0.01f &&
+          std::fabs(barrelWorld.y + 6.0f) < 0.01f &&
+          std::fabs(barrelWorld.z - 37.0f) < 0.01f,
+          "EF_BONEMERGE attaches unmatched weapon child bones to agent R Hand");
+    return 0;
+}
+
 int main() {
     if (testMathAndCamera() != 0) return 1;
     if (testWeaponsAndBuyMenu() != 0) return 1;
     if (testGoldSrcParsersSynthetic() != 0) return 1;
+    if (testStudioMdlBoneMerge() != 0) return 1;
     if (testGameSimulationAndModes() != 0) return 1;
     if (testRendererAndJpeg() != 0) return 1;
 

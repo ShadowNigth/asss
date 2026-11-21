@@ -14,6 +14,7 @@ set(CS15_CORE_SOURCES
     src/wad_loader.cpp
     src/bsp_loader.cpp
     src/mdl_loader.cpp
+    src/model_manager.cpp
     src/map.cpp
     src/weapons.cpp
     src/player.cpp

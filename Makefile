@@ -1,5 +1,5 @@
 CXX      := g++
-CXXFLAGS := -std=c++17 -O3 -Wall -Wextra -Iinclude
+CXXFLAGS := -std=c++17 -O3 -Wall -Wextra -MMD -MP -Iinclude
 LDFLAGS  := -pthread
 
 CORE_SRCS := \
@@ -8,6 +8,7 @@ CORE_SRCS := \
 	src/wad_loader.cpp \
 	src/bsp_loader.cpp \
 	src/mdl_loader.cpp \
+	src/model_manager.cpp \
 	src/map.cpp \
 	src/weapons.cpp \
 	src/player.cpp \
@@ -22,6 +23,9 @@ CORE_SRCS := \
 
 BUILD_DIR := build
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+DEPS      := $(CORE_OBJS:.o=.d) $(BUILD_DIR)/main.d
+
+-include $(DEPS)
 
 .PHONY: all test run sdl2 clean
 

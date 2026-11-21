@@ -5,6 +5,7 @@
 #include "cs15/entities.hpp"
 #include "cs15/map.hpp"
 #include "cs15/math.hpp"
+#include "cs15/model_manager.hpp"
 #include "cs15/player.hpp"
 #include "cs15/weapons.hpp"
 
@@ -82,6 +83,8 @@ public:
     // Accessors
     const WorldMap& map() const { return map_; }
     WorldMap& map() { return map_; }
+    const ModelManager& models() const { return models_; }
+    ModelManager& models() { return models_; }
     const Console& console() const { return console_; }
     Console& console() { return console_; }
     const std::vector<Player>& players() const { return players_; }
@@ -134,6 +137,7 @@ private:
     void endRound(Team winner, const std::string& reason, int winBonus);
 
     WorldMap map_;
+    ModelManager models_;
     Console console_;
     BotManager botManager_;
     FastRNG rng_;

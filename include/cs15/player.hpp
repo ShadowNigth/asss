@@ -27,6 +27,15 @@ enum class HitZone : uint8_t {
     Limb
 };
 
+enum class ViewAnim : uint8_t {
+    Idle = 0,
+    Draw,
+    Shoot,
+    Reload,
+    SilencerAdd,
+    SilencerRemove
+};
+
 struct InputState {
     bool forward = false;
     bool backward = false;
@@ -115,6 +124,8 @@ struct Player {
     int shotsFired = 0;
     float muzzleFlashTimer = 0.0f;
     float viewKickBack = 0.0f;
+    ViewAnim vmAnim = ViewAnim::Draw;
+    float vmAnimTime = 0.0f;
 
     // Actions & Status Effects
     float flashBlind = 0.0f;      // 0..1 whiteout

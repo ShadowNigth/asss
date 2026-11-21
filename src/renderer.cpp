@@ -461,38 +461,153 @@ void SoftwareRenderer::drawWorld(const Game& game) {
     }
 }
 
+void SoftwareRenderer::drawStudioModel(const MdlFile& mdl, int seqIndex, float frame,
+                                       const Vec3& origin, const Vec3& axisFwd,
+                                       const Vec3& axisLeft, const Vec3& axisUp,
+                                       bool isViewmodel, int bodyMask,
+                                       const MdlFile* parentMdl,
+                                       const std::vector<Mat3x4>* parentBones,
+                                       std::vector<Mat3x4>* outBones) {
+    if (mdl.bones.empty() || mdl.bodyParts.empty()) return;
+
+    std::vector<Mat3x4> bones;
+    mdl.computeBoneMatrices(seqIndex, frame, bones, parentMdl, parentBones);
+    if (outBones) *outBones = bones;
+
+    Vec3 lightDir = isViewmodel
+        ? (camBasis_.up * 0.65f - camBasis_.forward * 0.55f + camBasis_.right * 0.30f).normalized()
+        : sunDir_.normalized();
+
+    auto toWorld = [&](const Vec3& p) -> Vec3 {
+        return origin + axisFwd * p.x + axisLeft * p.y + axisUp * p.z;
+    };
+
+    std::vector<Vec3> xformVerts;
+
+    for (size_t bpi = 0; bpi < mdl.bodyParts.size(); ++bpi) {
+        const auto& bp = mdl.bodyParts[bpi];
+        if (bp.subModels.empty()) continue;
+
+        // Bodypart 0 = main body; bodypart 1 (e.g. backpack/defuse kit) controlled by bodyMask bit
+        size_t subIdx = 0;
+        if (bpi == 1 && bp.subModels.size() > 1) {
+            subIdx = (bodyMask & 2) ? 1 : 0;
+        }
+        const auto& sm = bp.subModels[subIdx];
+        if (sm.verts.empty() || sm.tris.empty()) continue;
+
+        xformVerts.resize(sm.verts.size());
+        for (size_t vi = 0; vi < sm.verts.size(); ++vi) {
+            uint8_t bi = sm.vertBones[vi];
+            Vec3 mv = (bi < bones.size()) ? bones[bi].transformPoint(sm.verts[vi]) : sm.verts[vi];
+            xformVerts[vi] = toWorld(mv);
+        }
+
+        for (const auto& tri : sm.tris) {
+            const Vec3& p0 = xformVerts[tri.v[0]];
+            const Vec3& p1 = xformVerts[tri.v[1]];
+            const Vec3& p2 = xformVerts[tri.v[2]];
+
+            // Geometric face normal in world space for fast 3D backface cull & lighting
+            Vec3 fn = (p1 - p0).cross(p2 - p0);
+            float fnLenSq = fn.lengthSq();
+            if (fnLenSq < 1e-8f) continue;
+            if ((p0 - camPos_).dot(fn) >= 0.0f) continue;
+
+            Vec3 n = fn / std::sqrt(fnLenSq);
+            float ndl = std::max(0.0f, n.dot(lightDir));
+            float shade = clampf((isViewmodel ? 0.56f : 0.48f) + 0.50f * ndl, 0.36f, 1.0f);
+
+            const Texture2D* tex = (tri.texIndex >= 0 && size_t(tri.texIndex) < mdl.textures.size())
+                                   ? &mdl.textures[size_t(tri.texIndex)] : nullptr;
+            drawTriangleWorld(p0, p1, p2, tri.uv[0], tri.uv[1], tri.uv[2],
+                              tex, shade, {255, 255, 255, 255});
+        }
+    }
+}
+
 void SoftwareRenderer::drawPlayersAndEntities(const Game& game) {
     const Player& viewer = game.viewPlayer();
 
-    // Draw all other players as articulated CS 1.5 3D characters
+    // Draw all other players (real CS 1.5 StudioMDL agent + p_*.mdl weapon when available, else procedural 3D)
     for (const auto& p : game.players()) {
         if (p.id == viewer.id) continue;
         if (p.team == Team::Spectator) continue;
-        if (!p.alive && p.deathTimer > 5.0f) continue;
+        if (!p.alive && p.deathTimer > 6.0f) continue;
+
+        // Fast behind-camera cull
+        if ((p.pos + Vec3{0, 0, 36.0f} - camPos_).dot(camBasis_.forward) < -56.0f) continue;
 
         float yr = p.yaw * DEG2RAD;
         Vec3 fwd{std::cos(yr), std::sin(yr), 0.0f};
         Vec3 rgt{std::sin(yr), -std::cos(yr), 0.0f};
+        Vec3 left{-std::sin(yr), std::cos(yr), 0.0f};
         Vec3 up{0.0f, 0.0f, 1.0f};
 
-        // Classic CS 1.5 team palette
+        if (const MdlFile* pm = game.models().playerModel(p.team, p.modelClass, p.isVIP)) {
+            int seqIdx = 1;
+            float animFrame = 0.0f;
+            if (!p.alive) {
+                seqIdx = pm->findSequence("death1", pm->findSequence("die", 1));
+                const auto& seq = pm->sequences[size_t(seqIdx)];
+                animFrame = std::min(float(std::max(1, seq.numFrames) - 1), p.deathTimer * std::max(10.0f, seq.fps));
+            } else if (!p.onGround) {
+                seqIdx = pm->findSequence("jump", 1);
+                const auto& seq = pm->sequences[size_t(seqIdx)];
+                animFrame = std::fmod(game.time() * std::max(10.0f, seq.fps), float(std::max(1, seq.numFrames)));
+            } else if (p.crouching) {
+                seqIdx = (p.vel.length2D() > 18.0f)
+                    ? pm->findSequence("crouchrun", pm->findSequence("crouch", 2))
+                    : pm->findSequence("crouch_idle", pm->findSequence("crouch", 2));
+                const auto& seq = pm->sequences[size_t(seqIdx)];
+                animFrame = std::fmod(game.time() * std::max(10.0f, seq.fps), float(std::max(1, seq.numFrames)));
+            } else if (p.vel.length2D() > 125.0f) {
+                seqIdx = pm->findSequence("run", 4);
+                const auto& seq = pm->sequences[size_t(seqIdx)];
+                animFrame = std::fmod(game.time() * std::max(15.0f, seq.fps), float(std::max(1, seq.numFrames)));
+            } else if (p.vel.length2D() > 18.0f) {
+                seqIdx = pm->findSequence("walk", 3);
+                const auto& seq = pm->sequences[size_t(seqIdx)];
+                animFrame = std::fmod(game.time() * std::max(15.0f, seq.fps), float(std::max(1, seq.numFrames)));
+            } else {
+                seqIdx = pm->findSequence("idle1", 1);
+                const auto& seq = pm->sequences[size_t(seqIdx)];
+                animFrame = std::fmod(game.time() * std::max(10.0f, seq.fps), float(std::max(1, seq.numFrames)));
+            }
+
+            float zOff = p.crouching ? 22.0f : 36.7f;
+            int bodyMask = (p.hasDefuseKit || p.hasC4) ? 3 : 1;
+            std::vector<Mat3x4> agentBones;
+            drawStudioModel(*pm, seqIdx, animFrame, p.pos + Vec3{0, 0, zOff},
+                            fwd, left, up, false, bodyMask, nullptr, nullptr, &agentBones);
+
+            // Render real 3rd-person weapon (p_*.mdl) bone-merged into the agent's hands!
+            if (p.alive) {
+                if (const MdlFile* pWep = game.models().worldWeaponModel(p.activeWeaponId())) {
+                    drawStudioModel(*pWep, 0, 0.0f, p.pos + Vec3{0, 0, zOff},
+                                    fwd, left, up, false, 1, pm, &agentBones, nullptr);
+                }
+            }
+            continue;
+        }
+
+        // Procedural fallback when .mdl assets are not installed
         ColorRGBA uniform, vest, skin{218, 178, 146, 255}, headGear;
         if (p.isVIP) {
             uniform = {230, 232, 236, 255};
             vest = {45, 58, 92, 255};
             headGear = {65, 50, 38, 255};
         } else if (p.team == Team::CounterTerrorist) {
-            uniform = {44, 62, 92, 255};      // SEAL/GIGN navy blue
-            vest    = {34, 42, 52, 255};      // Kevlar tactical vest
-            headGear = {38, 52, 68, 255};     // Tactical helmet
+            uniform = {44, 62, 92, 255};
+            vest    = {34, 42, 52, 255};
+            headGear = {38, 52, 68, 255};
         } else {
-            uniform = {112, 102, 74, 255};    // Phoenix/Leet desert olive-tan
-            vest    = {68, 62, 48, 255};      // Chest rig
-            headGear = {145, 42, 34, 255};    // Classic Terrorist red/dark headgear
+            uniform = {112, 102, 74, 255};
+            vest    = {68, 62, 48, 255};
+            headGear = {145, 42, 34, 255};
         }
 
         if (!p.alive) {
-            // Fallen corpse on ground
             drawOrientedBox(p.pos + Vec3{0, 0, 7}, {26, 12, 6}, fwd, rgt, up, uniform);
             drawOrientedBox(p.pos + fwd * 30.0f + Vec3{0, 0, 6}, {7, 7, 6}, fwd, rgt, up, headGear);
             continue;
@@ -501,45 +616,52 @@ void SoftwareRenderer::drawPlayersAndEntities(const Game& game) {
         float scaleH = p.height / PLAYER_STAND_HEIGHT;
         float swing = std::sin(p.walkCycle) * 7.0f * clampf(p.vel.length2D() / 160.0f, 0.0f, 1.0f);
 
-        // Legs
         drawOrientedBox(p.pos + rgt * -6.0f + fwd * swing + Vec3{0, 0, 15.0f * scaleH},
                         {5.0f, 4.8f, 15.0f * scaleH}, fwd, rgt, up, uniform);
         drawOrientedBox(p.pos + rgt * 6.0f - fwd * swing + Vec3{0, 0, 15.0f * scaleH},
                         {5.0f, 4.8f, 15.0f * scaleH}, fwd, rgt, up, uniform);
-        // Torso + Vest
         drawOrientedBox(p.pos + Vec3{0, 0, 42.0f * scaleH},
                         {8.5f, 12.5f, 14.0f * scaleH}, fwd, rgt, up, vest);
-        // Arms
         drawOrientedBox(p.pos + rgt * -14.0f + fwd * 4.0f + Vec3{0, 0, 43.0f * scaleH},
                         {8.0f, 3.8f, 4.2f}, fwd, rgt, up, uniform);
         drawOrientedBox(p.pos + rgt * 14.0f + fwd * 6.0f + Vec3{0, 0, 43.0f * scaleH},
                         {9.0f, 3.8f, 4.2f}, fwd, rgt, up, uniform);
-        // Head + Helmet/Bandana
         drawOrientedBox(p.pos + Vec3{0, 0, 63.0f * scaleH},
                         {6.5f, 6.2f, 6.8f}, fwd, rgt, up, skin);
         drawOrientedBox(p.pos + Vec3{0, 0, 67.5f * scaleH},
                         {7.2f, 6.8f, 3.6f}, fwd, rgt, up, headGear);
-        // Weapon in hands
         drawOrientedBox(p.pos + fwd * 18.0f + rgt * 5.0f + Vec3{0, 0, 45.0f * scaleH},
                         {14.0f, 2.0f, 2.5f}, fwd, rgt, up, {42, 44, 48, 255});
     }
 
-    // Draw Hostages
+    // Draw Hostages (real hostage.mdl when loaded!)
     for (const auto& h : game.hostages()) {
         if (!h.alive || h.rescued) continue;
         float yr = h.yaw * DEG2RAD;
         Vec3 fwd{std::cos(yr), std::sin(yr), 0.0f};
         Vec3 rgt{std::sin(yr), -std::cos(yr), 0.0f};
+        Vec3 left{-std::sin(yr), std::cos(yr), 0.0f};
         Vec3 up{0, 0, 1};
-        drawOrientedBox(h.pos + Vec3{0, 0, 16}, {7, 9, 16}, fwd, rgt, up, {72, 74, 82, 255});
-        drawOrientedBox(h.pos + Vec3{0, 0, 44}, {8, 11, 14}, fwd, rgt, up, {218, 138, 48, 255});
-        drawOrientedBox(h.pos + Vec3{0, 0, 63}, {6, 6, 6.5f}, fwd, rgt, up, {225, 185, 152, 255});
+        if (const MdlFile* hm = game.models().hostageModel()) {
+            int seqIdx = (h.followingPlayerId >= 0) ? hm->findSequence("walk", 0) : hm->findSequence("idle", 0);
+            const auto& seq = hm->sequences[size_t(std::max(0, seqIdx))];
+            float frame = std::fmod(game.time() * std::max(10.0f, seq.fps), float(std::max(1, seq.numFrames)));
+            drawStudioModel(*hm, seqIdx, frame, h.pos + Vec3{0, 0, 2.0f}, fwd, left, up, false);
+        } else {
+            drawOrientedBox(h.pos + Vec3{0, 0, 16}, {7, 9, 16}, fwd, rgt, up, {72, 74, 82, 255});
+            drawOrientedBox(h.pos + Vec3{0, 0, 44}, {8, 11, 14}, fwd, rgt, up, {218, 138, 48, 255});
+            drawOrientedBox(h.pos + Vec3{0, 0, 63}, {6, 6, 6.5f}, fwd, rgt, up, {225, 185, 152, 255});
+        }
     }
 
     // Draw Planted C4 (with blinking red LED!)
     if (game.bomb().planted && !game.bomb().exploded) {
         Vec3 bp = game.bomb().pos;
-        drawOrientedBox(bp + Vec3{0, 0, 3}, {7, 5, 3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {135, 125, 92, 255});
+        if (const MdlFile* c4m = game.models().worldWeaponModel(WeaponId::C4)) {
+            drawStudioModel(*c4m, 0, 0.0f, bp + Vec3{0, 0, 2.0f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, false);
+        } else {
+            drawOrientedBox(bp + Vec3{0, 0, 3}, {7, 5, 3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {135, 125, 92, 255});
+        }
         bool blink = std::fmod(game.time() * 4.0f, 1.0f) < 0.4f;
         if (blink) {
             drawBillboard(bp + Vec3{0, 0, 7}, 9.0f, {255, 35, 25, 255}, 0.95f);
@@ -548,8 +670,12 @@ void SoftwareRenderer::drawPlayersAndEntities(const Game& game) {
 
     // Draw Dropped Weapons
     for (const auto& dw : game.droppedWeapons()) {
-        ColorRGBA col = dw.isC4 ? ColorRGBA{220, 60, 40, 255} : ColorRGBA{55, 58, 64, 255};
-        drawOrientedBox(dw.pos, {12, 3, 3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, col);
+        if (const MdlFile* wm = game.models().worldWeaponModel(dw.id)) {
+            drawStudioModel(*wm, 0, 0.0f, dw.pos, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, false);
+        } else {
+            ColorRGBA col = dw.isC4 ? ColorRGBA{220, 60, 40, 255} : ColorRGBA{55, 58, 64, 255};
+            drawOrientedBox(dw.pos, {12, 3, 3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, col);
+        }
     }
 
     // Draw Flying Grenades
@@ -600,6 +726,61 @@ void SoftwareRenderer::drawViewmodel(const Game& game) {
     Vec3 f = camBasis_.forward;
     Vec3 r = camBasis_.right;
     Vec3 u = camBasis_.up;
+
+    // Render authentic CS 1.5 GoldSrc v_<weapon>.mdl viewmodel with full skeletal animation when loaded!
+    if (const MdlFile* vm = game.models().viewModel(wid)) {
+        const auto* wi = p.activeWeaponInst();
+        bool hasSil = getWeaponSpec(wid).hasSilencer;
+        bool sil = wi && wi->silenced;
+
+        auto pickSeq = [&]() -> int {
+            if (hasSil) {
+                if (p.vmAnim == ViewAnim::SilencerAdd) return vm->findSequence("add_silencer", 0);
+                if (p.vmAnim == ViewAnim::SilencerRemove) return vm->findSequence("detach_silencer", 0);
+                if (p.vmAnim == ViewAnim::Reload) return sil ? vm->findSequence("reload", 0) : vm->findSequence("reload_unsil", vm->findSequence("reload", 0));
+                if (p.vmAnim == ViewAnim::Shoot) return sil ? vm->findSequence("shoot1", 1) : vm->findSequence("shoot1_unsil", vm->findSequence("shoot1", 1));
+                if (p.vmAnim == ViewAnim::Draw) return sil ? vm->findSequence("draw", 0) : vm->findSequence("draw_unsil", vm->findSequence("draw", 0));
+                return sil ? vm->findSequence("idle", 0) : vm->findSequence("idle_unsil", vm->findSequence("idle", 0));
+            }
+            if (p.vmAnim == ViewAnim::Reload) return vm->findSequence("reload", 0);
+            if (p.vmAnim == ViewAnim::Shoot) {
+                int s = vm->findSequence("shoot1", -1);
+                if (s < 0) s = vm->findSequence("fire", -1);
+                if (s < 0) s = vm->findSequence("midslash1", 0);
+                return s;
+            }
+            if (p.vmAnim == ViewAnim::Draw) return vm->findSequence("draw", 0);
+            return vm->findSequence("idle1", vm->findSequence("idle", 0));
+        };
+
+        int seqIdx = pickSeq();
+        float animFrame = 0.0f;
+        if (seqIdx >= 0 && size_t(seqIdx) < vm->sequences.size()) {
+            const auto& seq = vm->sequences[size_t(seqIdx)];
+            float rawFrame = p.vmAnimTime * std::max(12.0f, seq.fps);
+            if (p.vmAnim != ViewAnim::Idle && rawFrame >= float(std::max(1, seq.numFrames))) {
+                // Transition smoothly back to idle once one-shot animation completes
+                seqIdx = hasSil
+                    ? (sil ? vm->findSequence("idle", 0) : vm->findSequence("idle_unsil", vm->findSequence("idle", 0)))
+                    : vm->findSequence("idle1", vm->findSequence("idle", 0));
+                const auto& idleSeq = vm->sequences[size_t(std::max(0, seqIdx))];
+                animFrame = std::fmod(game.time() * std::max(10.0f, idleSeq.fps), float(std::max(1, idleSeq.numFrames)));
+            } else {
+                animFrame = std::fmod(rawFrame, float(std::max(1, seq.numFrames)));
+            }
+        }
+
+        // GoldSrc viewmodel space: +X forward, +Y left (-right), +Z up
+        Vec3 vmOrigin = camPos_ + f * (2.2f - kick * 0.35f) + r * (bobX * 0.65f) + u * (-bobY * 0.65f - 0.5f);
+        drawStudioModel(*vm, seqIdx, animFrame, vmOrigin, f, -r, u, true);
+
+        if (p.muzzleFlashTimer > 0.0f) {
+            Vec3 muzzle = camPos_ + f * 20.0f + r * 4.5f - u * 3.0f;
+            drawBillboard(muzzle, 3.8f, {255, 225, 110, 255}, 0.90f);
+            drawBillboard(muzzle, 2.0f, {255, 255, 225, 255}, 0.96f);
+        }
+        return;
+    }
 
     Vec3 base = camPos_ + f * (13.5f - kick) + r * (5.2f + bobX) + u * (-5.2f - bobY + reloadDip);
     ColorRGBA metal{58, 62, 68, 255};

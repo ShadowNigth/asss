@@ -132,6 +132,7 @@ void Game::registerCVarsAndCommands() {
 
 bool Game::loadMap(const std::string& mapNameOrPath, const std::string& gameDir) {
     if (!gameDir.empty()) gameDir_ = gameDir;
+    models_.loadFromGameDir(gameDir_);
 
     bool ok = false;
     // 1. Check direct .bsp path
@@ -579,6 +580,8 @@ void Game::performKnifeAttack(Player& p, bool heavy) {
     float reach = heavy ? 54.0f : 68.0f;
     p.nextAttackTime = heavy ? 1.05f : 0.42f;
     p.viewKickBack = 1.0f;
+    p.vmAnim = ViewAnim::Shoot;
+    p.vmAnimTime = 0.0f;
 
     Player* bestVictim = nullptr;
     float bestT = reach;
@@ -670,6 +673,8 @@ void Game::fireWeapon(Player& p) {
     p.nextAttackTime = (burstShots > 1) ? 0.42f : spec.cycleTime;
     p.muzzleFlashTimer = wi->silenced ? 0.02f : 0.055f;
     p.viewKickBack = 1.0f;
+    p.vmAnim = ViewAnim::Shoot;
+    p.vmAnimTime = 0.0f;
 
     SoundEventId snd = wi->silenced ? SoundEventId::FireSilenced : spec.fireSound;
     emitSound(snd, p.eyePos(), wi->silenced ? 950.0f : 2400.0f);
@@ -866,6 +871,8 @@ void Game::updatePlayerWeapons(Player& p, const InputState& in, float dt) {
                 p.reloading = true;
                 p.reloadTimer = spec.reloadTime;
                 p.zoomLevel = 0;
+                p.vmAnim = ViewAnim::Reload;
+                p.vmAnimTime = 0.0f;
                 emitSound(SoundEventId::Reload, p.eyePos(), 700.0f);
             }
         }
@@ -885,6 +892,8 @@ void Game::updatePlayerWeapons(Player& p, const InputState& in, float dt) {
             if (auto* wi = p.activeWeaponInst()) {
                 wi->silenced = !wi->silenced;
                 p.nextAttackTime = 0.75f;
+                p.vmAnim = wi->silenced ? ViewAnim::SilencerAdd : ViewAnim::SilencerRemove;
+                p.vmAnimTime = 0.0f;
                 emitSound(SoundEventId::Reload, p.eyePos(), 500.0f);
                 if (p.isHuman) showBanner(wi->silenced ? "Silencer Attached" : "Silencer Detached", 1.2f);
             }
