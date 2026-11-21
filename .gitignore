@@ -1,0 +1,8 @@
+build/
+assets/
+*.o
+*.out
+*.jpg
+*.png
+cs15_engine
+cs15_tests
